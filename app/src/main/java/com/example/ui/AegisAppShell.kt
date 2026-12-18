@@ -58,12 +58,19 @@ fun AegisAppShell(
     val micAmplitude by viewModel.micAmplitude.collectAsStateWithLifecycle()
     val reminders by viewModel.reminders.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
+    val modelRecommendation by viewModel.modelRecommendation.collectAsStateWithLifecycle()
+    val activeModelSpec by viewModel.activeModelSpec.collectAsStateWithLifecycle()
+    val installedModelIds by viewModel.installedModelIds.collectAsStateWithLifecycle()
+    val downloadState by viewModel.downloadState.collectAsStateWithLifecycle()
+    val isModelReady by viewModel.isModelReady.collectAsStateWithLifecycle()
+    val isModelLoading by viewModel.isModelLoading.collectAsStateWithLifecycle()
 
     // Refresh real Android permissions whenever the user returns from system Settings or another app
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.refreshPermissions()
+                viewModel.refreshHardwareProfile()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -137,6 +144,9 @@ fun AegisAppShell(
             PermissionRequestKey.NOTIFICATION_LISTENER -> {
                 viewModel.deviceController.openNotificationAccessSettings()
             }
+            PermissionRequestKey.ACCESSIBILITY -> {
+                viewModel.deviceController.openAccessibilitySettings()
+            }
         }
     }
 
@@ -167,6 +177,13 @@ fun AegisAppShell(
                 composable(ROUTE_ONBOARDING) {
                     OnboardingScreen(
                         permissions = permissions,
+                        recommendation = modelRecommendation,
+                        activeModelSpec = activeModelSpec,
+                        installedModelIds = installedModelIds,
+                        downloadState = downloadState,
+                        isModelReady = isModelReady,
+                        onDownloadModel = { viewModel.startModelDownload(activeModelSpec) },
+                        onCancelDownload = { viewModel.cancelModelDownload() },
                         onRequestPermission = { requestPermission(it) },
                         onFinish = {
                             viewModel.completeOnboarding()
@@ -186,6 +203,13 @@ fun AegisAppShell(
                         isSpeaking = isSpeaking,
                         partialTranscript = partialTranscript,
                         micAmplitude = micAmplitude,
+                        activeModelSpec = activeModelSpec,
+                        isActiveModelInstalled = installedModelIds.contains(activeModelSpec.id),
+                        isModelReady = isModelReady,
+                        isModelLoading = isModelLoading,
+                        downloadState = downloadState,
+                        onDownloadModel = { viewModel.startModelDownload(activeModelSpec) },
+                        onCancelDownload = { viewModel.cancelModelDownload() },
                         onSubmitText = { text ->
                             viewModel.submitCommand(text, CommandSource.TEXT)
                         },
@@ -209,10 +233,13 @@ fun AegisAppShell(
                                     requestPermission(option.permission)
                                 }
                                 is RecoveryOption.RunAlternative -> {
-                                    viewModel.executeAlternativeAction(option.action)
+                                    viewModel.executeAlternativeTool(option.toolName, option.arguments)
                                 }
                                 is RecoveryOption.OpenSettings -> {
                                     viewModel.openDeviceSettings(option.target)
+                                }
+                                RecoveryOption.DownloadModel -> {
+                                    viewModel.startModelDownload(activeModelSpec)
                                 }
                             }
                         },
@@ -230,6 +257,16 @@ fun AegisAppShell(
                         permissions = permissions,
                         settings = settings,
                         reminders = reminders,
+                        recommendation = modelRecommendation,
+                        activeModelSpec = activeModelSpec,
+                        installedModelIds = installedModelIds,
+                        downloadState = downloadState,
+                        isModelReady = isModelReady,
+                        isModelLoading = isModelLoading,
+                        onSelectModel = { viewModel.selectModel(it) },
+                        onDownloadModel = { viewModel.startModelDownload(it) },
+                        onCancelDownload = { viewModel.cancelModelDownload() },
+                        onDeleteModel = { viewModel.deleteModel(it) },
                         onBack = { navController.popBackStack() },
                         onRequestPermission = { requestPermission(it) },
                         onSetAutoSpeak = { viewModel.setAutoSpeak(it) },

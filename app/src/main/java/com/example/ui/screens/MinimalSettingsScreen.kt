@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,8 +27,10 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -40,10 +43,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.ai.LocalModelSpec
+import com.example.ai.ModelCatalog
+import com.example.ai.ModelRecommendation
 import com.example.data.db.ReminderEntity
 import com.example.data.prefs.AegisSettings
 import com.example.engine.PermissionRequestKey
 import com.example.engine.PermissionSnapshot
+import com.example.system.ModelDownloadState
 import com.example.ui.theme.LocalAegisColors
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -54,6 +61,16 @@ fun MinimalSettingsScreen(
     permissions: PermissionSnapshot,
     settings: AegisSettings,
     reminders: List<ReminderEntity>,
+    recommendation: ModelRecommendation,
+    activeModelSpec: LocalModelSpec,
+    installedModelIds: Set<String>,
+    downloadState: ModelDownloadState,
+    isModelReady: Boolean,
+    isModelLoading: Boolean,
+    onSelectModel: (LocalModelSpec) -> Unit,
+    onDownloadModel: (LocalModelSpec) -> Unit,
+    onCancelDownload: () -> Unit,
+    onDeleteModel: (LocalModelSpec) -> Unit,
     onBack: () -> Unit,
     onRequestPermission: (PermissionRequestKey) -> Unit,
     onSetAutoSpeak: (Boolean) -> Unit,
@@ -107,6 +124,114 @@ fun MinimalSettingsScreen(
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp)
             ) {
+                // On-Device AI Model section
+                item {
+                    SettingsSectionLabel("ASSISTANT MODEL")
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, aegisColors.cardBorder)
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            val isDownloadingActive = downloadState is ModelDownloadState.Downloading &&
+                                downloadState.modelId == activeModelSpec.id
+                            val isActiveInstalled = installedModelIds.contains(activeModelSpec.id)
+                            val statusText = when {
+                                isDownloadingActive -> "Downloading ${activeModelSpec.tier.displayName}…"
+                                isModelLoading -> "Preparing ${activeModelSpec.tier.displayName}…"
+                                isModelReady -> "Ready · ${activeModelSpec.tier.displayName} · Offline"
+                                isActiveInstalled -> "Installed · ${activeModelSpec.tier.displayName}"
+                                else -> "Not downloaded"
+                            }
+                            Text(
+                                text = statusText,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = if (isModelReady) aegisColors.emerald else MaterialTheme.colorScheme.onSurface
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = recommendation.reason,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+
+                            ModelCatalog.specs.forEachIndexed { idx, spec ->
+                                if (idx > 0) HorizontalDivider(color = aegisColors.cardBorder)
+                                val isSelected = spec.id == activeModelSpec.id
+                                val isInstalled = installedModelIds.contains(spec.id)
+                                val isRecommended = spec.id == recommendation.recommended.id
+                                val isRowDownloading = downloadState is ModelDownloadState.Downloading &&
+                                    downloadState.modelId == spec.id
+
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onSelectModel(spec) }
+                                        .padding(vertical = 10.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        RadioButton(
+                                            selected = isSelected,
+                                            onClick = { onSelectModel(spec) }
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = buildString {
+                                                    append(spec.tier.displayName)
+                                                    append(" · ")
+                                                    append(ModelCatalog.formatSize(spec.sizeBytes))
+                                                    if (isRecommended) append(" · Recommended")
+                                                },
+                                                style = MaterialTheme.typography.titleMedium
+                                            )
+                                            Text(
+                                                text = spec.tier.subtitle,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        when {
+                                            isRowDownloading -> {
+                                                TextButton(onClick = onCancelDownload) {
+                                                    Text("Cancel")
+                                                }
+                                            }
+                                            isInstalled -> {
+                                                TextButton(onClick = { onDeleteModel(spec) }) {
+                                                    Text("Remove", color = aegisColors.crimson)
+                                                }
+                                            }
+                                            else -> {
+                                                TextButton(onClick = { onDownloadModel(spec) }) {
+                                                    Text("Download")
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (isRowDownloading) {
+                                        val dl = downloadState as ModelDownloadState.Downloading
+                                        val progress = if (dl.totalBytes > 0L) {
+                                            (dl.bytesDownloaded.toFloat() / dl.totalBytes.toFloat()).coerceIn(0f, 1f)
+                                        } else 0f
+                                        LinearProgressIndicator(
+                                            progress = { progress },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 12.dp, top = 6.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Permissions section
                 item {
                     SettingsSectionLabel("PERMISSIONS")
@@ -150,6 +275,13 @@ fun MinimalSettingsScreen(
                                 detail = "Read incoming app notifications aloud",
                                 granted = permissions.hasNotificationListener,
                                 onAction = { onRequestPermission(PermissionRequestKey.NOTIFICATION_LISTENER) }
+                            )
+                            HorizontalDivider(color = aegisColors.cardBorder)
+                            SettingsPermissionRow(
+                                title = "Screen Assistant",
+                                detail = "Optional reading of permitted apps on screen",
+                                granted = permissions.hasAccessibility,
+                                onAction = { onRequestPermission(PermissionRequestKey.ACCESSIBILITY) }
                             )
                         }
                     }
@@ -250,7 +382,7 @@ fun MinimalSettingsScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Text(
-                                text = "All intent parsing and device actions run directly on your device. Banking, payment, and password apps are automatically protected from automation.",
+                                text = "Your AI assistant, conversation memory, and device actions run locally on your phone with no cloud AI APIs. Banking, payment, and password apps are automatically protected.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -272,7 +404,7 @@ fun MinimalSettingsScreen(
                                         .weight(1f)
                                         .testTag("settings_clear_history_btn")
                                 ) {
-                                    Text("Clear History", color = aegisColors.crimson)
+                                    Text("Clear Memory & History", color = aegisColors.crimson)
                                 }
                             }
                         }

@@ -1,8 +1,19 @@
 package com.example.ui
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.agent.AutonomousAgent
+import com.example.agent.memory.RoomConversationMemoryStore
+import com.example.agent.tools.DefaultAndroidTools
+import com.example.agent.tools.ToolExecutionContext
+import com.example.ai.DeviceCapabilityProfiler
+import com.example.ai.DeviceHardwareProfile
+import com.example.ai.LiteRtLmRuntime
+import com.example.ai.LocalModelSpec
+import com.example.ai.ModelCatalog
+import com.example.ai.ModelRecommendation
 import com.example.data.AegisRepository
 import com.example.data.crypto.LocalVaultCipher
 import com.example.data.db.AegisDatabase
@@ -12,21 +23,20 @@ import com.example.data.db.ExecutionOutcome
 import com.example.data.db.ReminderEntity
 import com.example.data.prefs.AegisPreferences
 import com.example.data.prefs.AegisSettings
-import com.example.engine.ActionExecutionEngine
-import com.example.engine.ActionOutcome
-import com.example.engine.AssistantAction
+import com.example.engine.AgentOutcome
 import com.example.engine.ContactMatch
-import com.example.engine.ConversationContext
 import com.example.engine.DeviceSettingTarget
 import com.example.engine.ExecutionStatus
 import com.example.engine.PermissionRequestKey
 import com.example.engine.PermissionSnapshot
 import com.example.engine.RealAndroidCapabilityBridge
-import com.example.engine.RecoveryOption
 import com.example.system.AegisPolicyCache
 import com.example.system.DeviceController
+import com.example.system.LocalModelManager
+import com.example.system.ModelDownloadState
 import com.example.ui.screens.ChatTurn
 import com.example.voice.LocalVoiceEngine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,6 +46,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicLong
 
@@ -49,20 +61,75 @@ class AegisViewModel(application: Application) : AndroidViewModel(application) {
     val deviceController = DeviceController(application)
     private val capabilityBridge = RealAndroidCapabilityBridge(application, deviceController)
     private val voiceEngine = LocalVoiceEngine(application)
+    private val localModelManager = LocalModelManager(application)
+    private val llmRuntime = LiteRtLmRuntime(application)
+    private val toolRegistry = DefaultAndroidTools.createRegistry()
+    private val memoryStore = RoomConversationMemoryStore(
+        repository = repository,
+        sessionIdProvider = { settings.value.activeSessionId }
+    )
 
-    private val actionEngine = ActionExecutionEngine(
+    private var hardwareProfile: DeviceHardwareProfile = DeviceCapabilityProfiler.inspect(application)
+    private val initialRecommendation: ModelRecommendation = DeviceCapabilityProfiler.recommend(hardwareProfile)
+
+    private val _modelRecommendation = MutableStateFlow(initialRecommendation)
+    val modelRecommendation: StateFlow<ModelRecommendation> = _modelRecommendation.asStateFlow()
+
+    private val _activeModelSpec = MutableStateFlow(initialRecommendation.recommended)
+    val activeModelSpec: StateFlow<LocalModelSpec> = _activeModelSpec.asStateFlow()
+
+    private val _installedModelIds = MutableStateFlow(
+        localModelManager.getInstalledModels().map { it.id }.toSet()
+    )
+    val installedModelIds: StateFlow<Set<String>> = _installedModelIds.asStateFlow()
+
+    private val _downloadState = MutableStateFlow<ModelDownloadState>(ModelDownloadState.Idle)
+    val downloadState: StateFlow<ModelDownloadState> = _downloadState.asStateFlow()
+
+    private val _isModelReady = MutableStateFlow(false)
+    val isModelReady: StateFlow<Boolean> = _isModelReady.asStateFlow()
+
+    private val _isModelLoading = MutableStateFlow(false)
+    val isModelLoading: StateFlow<Boolean> = _isModelLoading.asStateFlow()
+
+    private val modelLoadMutex = Mutex()
+
+    private val toolExecutionContext = ToolExecutionContext(
         bridge = capabilityBridge,
         onPersistReminder = { title, triggerAtMs ->
             repository.addReminder(title, triggerAtMs)
+        },
+        onListReminders = {
+            repository.getActiveReminders().map { it.title to it.triggerAtMs }
+        },
+        onSaveNote = { title, body ->
+            repository.saveNote(title = title, body = body, tag = "Assistant")
+        },
+        onSearchNotes = { query ->
+            val all = repository.getAllDecryptedNotes()
+            val q = query?.trim()?.lowercase().orEmpty()
+            all.filter {
+                q.isBlank() || it.title.lowercase().contains(q) || it.body.lowercase().contains(q)
+            }.map { it.title to it.body }
         },
         isProtectedPackage = { pkg, label ->
             AegisPolicyCache.isProtected(pkg, label)
         }
     )
 
+    private val agent = AutonomousAgent(
+        runtime = llmRuntime,
+        registry = toolRegistry,
+        memory = memoryStore,
+        execContext = toolExecutionContext,
+        maxContextTokensProvider = { _activeModelSpec.value.maxContextTokens },
+        isPrivacyLockdown = { AegisPolicyCache.isPrivacyLockdown },
+        shouldSaveHistory = { settings.value.saveConversationHistory }
+    )
+
     private val turnIdGenerator = AtomicLong(1L)
-    private var conversationContext = ConversationContext()
     private var activeExecutionJob: Job? = null
+    private var activeDownloadJob: Job? = null
     private var pendingRetryCommand: Pair<PermissionRequestKey, String>? = null
 
     val micAmplitude: StateFlow<Float> = voiceEngine.amplitude
@@ -109,6 +176,20 @@ class AegisViewModel(application: Application) : AndroidViewModel(application) {
             val apps = deviceController.discoverLaunchableApps()
             repository.syncInstalledApps(apps.map { it.packageName to it.label })
             refreshPermissions()
+            refreshInstalledModels()
+
+            val restored = memoryStore.getRecentMessages(limit = 30)
+            if (restored.isNotEmpty() && _turns.value.isEmpty()) {
+                _turns.value = restored.map { msg ->
+                    ChatTurn(
+                        id = turnIdGenerator.getAndIncrement(),
+                        isUser = msg.role == "user",
+                        text = msg.content,
+                        status = msg.status?.let { runCatching { ExecutionStatus.valueOf(it) }.getOrNull() },
+                        statusLabel = msg.statusLabel
+                    )
+                }
+            }
         }
 
         viewModelScope.launch {
@@ -126,12 +207,157 @@ class AegisViewModel(application: Application) : AndroidViewModel(application) {
                     pitch = current.ttsPitch,
                     voiceName = current.selectedTtsVoiceName
                 )
+
+                val desiredSpec = ModelCatalog.findById(current.selectedModelId)
+                    ?: _modelRecommendation.value.recommended
+                if (_activeModelSpec.value.id != desiredSpec.id) {
+                    _activeModelSpec.value = desiredSpec
+                }
+
+                if (!llmRuntime.isLoaded || llmRuntime.loadedModelId != desiredSpec.id) {
+                    if (localModelManager.isModelInstalled(desiredSpec) && !_isModelLoading.value) {
+                        launch { loadModel(desiredSpec) }
+                    }
+                }
             }
         }
     }
 
     fun refreshPermissions() {
         _permissions.value = capabilityBridge.getPermissions()
+    }
+
+    fun refreshHardwareProfile() {
+        hardwareProfile = DeviceCapabilityProfiler.inspect(getApplication())
+        _modelRecommendation.value = DeviceCapabilityProfiler.recommend(hardwareProfile)
+        refreshInstalledModels()
+    }
+
+    private fun refreshInstalledModels() {
+        _installedModelIds.value = localModelManager.getInstalledModels().map { it.id }.toSet()
+    }
+
+    fun startModelDownload(spec: LocalModelSpec = _activeModelSpec.value) {
+        refreshPermissions()
+        if (!_permissions.value.isNetworkOnline) {
+            postSnackbar("Connect to Wi-Fi or mobile data to download the offline model.")
+            return
+        }
+        if (activeDownloadJob?.isActive == true) {
+            postSnackbar("A model download is already in progress.")
+            return
+        }
+
+        activeDownloadJob = viewModelScope.launch {
+            _downloadState.value = ModelDownloadState.Downloading(spec.id, 0L, spec.sizeBytes)
+            val result = localModelManager.downloadModel(spec) { downloaded, total ->
+                _downloadState.value = ModelDownloadState.Downloading(spec.id, downloaded, total)
+            }
+
+            result.fold(
+                onSuccess = { file ->
+                    _downloadState.value = ModelDownloadState.Verifying(spec.id)
+                    refreshInstalledModels()
+                    repository.setSelectedModelId(spec.id)
+                    _activeModelSpec.value = spec
+                    val loaded = loadModel(spec)
+                    if (loaded) {
+                        _downloadState.value = ModelDownloadState.Ready(spec.id, file.absolutePath)
+                        postSnackbar("${spec.tier.displayName} model is ready for offline use.")
+                    } else {
+                        _downloadState.value = ModelDownloadState.Error(
+                            spec.id,
+                            "Model downloaded, but couldn't initialize on this device."
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    if (err !is CancellationException) {
+                        _downloadState.value = ModelDownloadState.Error(
+                            spec.id,
+                            err.message ?: "Download failed."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun cancelModelDownload(deletePartial: Boolean = false) {
+        val current = _downloadState.value
+        activeDownloadJob?.cancel()
+        activeDownloadJob = null
+        if (deletePartial && current is ModelDownloadState.Downloading) {
+            ModelCatalog.findById(current.modelId)?.let { localModelManager.deletePartialDownload(it) }
+        }
+        _downloadState.value = ModelDownloadState.Idle
+    }
+
+    fun selectModel(spec: LocalModelSpec) {
+        viewModelScope.launch {
+            repository.setSelectedModelId(spec.id)
+            _activeModelSpec.value = spec
+            if (localModelManager.isModelInstalled(spec)) {
+                loadModel(spec)
+            } else {
+                unloadRuntime()
+            }
+        }
+    }
+
+    fun deleteModel(spec: LocalModelSpec) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (llmRuntime.loadedModelId == spec.id) {
+                unloadRuntime()
+            }
+            localModelManager.deleteModel(spec)
+            refreshInstalledModels()
+            if (_downloadState.value is ModelDownloadState.Ready) {
+                _downloadState.value = ModelDownloadState.Idle
+            }
+            postSnackbar("${spec.tier.displayName} model removed.")
+        }
+    }
+
+    fun onMemoryPressure(level: Int) {
+        val isSevere = level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+        if (isSevere && llmRuntime.isLoaded) {
+            unloadRuntime()
+        }
+    }
+
+    private fun unloadRuntime() {
+        agent.resetSession()
+        llmRuntime.unload()
+        _isModelReady.value = false
+    }
+
+    private suspend fun loadModel(spec: LocalModelSpec): Boolean = modelLoadMutex.withLock {
+        val file = localModelManager.getInstalledModelFile(spec) ?: run {
+            _isModelReady.value = false
+            return false
+        }
+        if (llmRuntime.isLoaded && llmRuntime.loadedModelId == spec.id) {
+            _isModelReady.value = true
+            return true
+        }
+        _isModelLoading.value = true
+        return try {
+            agent.resetSession()
+            val profile = DeviceCapabilityProfiler.inspect(getApplication())
+            hardwareProfile = profile
+            val preferCpu = DeviceCapabilityProfiler.shouldPreferCpuForThermals(profile)
+            llmRuntime.loadModel(spec, file.absolutePath, preferCpuOnly = preferCpu)
+            _isModelReady.value = true
+            true
+        } catch (t: Throwable) {
+            _isModelReady.value = false
+            postSnackbar("Could not start the local AI model: ${t.message ?: "check available memory"}")
+            false
+        } finally {
+            _isModelLoading.value = false
+        }
     }
 
     /**
@@ -155,11 +381,30 @@ class AegisViewModel(application: Application) : AndroidViewModel(application) {
 
         activeExecutionJob?.cancel()
         activeExecutionJob = viewModelScope.launch {
-            _liveStatusText.value = "Understanding…"
+            val spec = _activeModelSpec.value
+            if (!llmRuntime.isLoaded) {
+                if (localModelManager.isModelInstalled(spec)) {
+                    _liveStatusText.value = "Preparing assistant…"
+                    val loaded = loadModel(spec)
+                    if (!loaded) {
+                        applyOutcome(
+                            clean,
+                            source,
+                            AgentOutcome(
+                                status = ExecutionStatus.FAILED,
+                                message = "The offline assistant couldn't initialize right now. Try freeing a bit of memory or switching to a lighter model in Settings.",
+                                statusLabel = "Could not start"
+                            )
+                        )
+                        return@launch
+                    }
+                }
+            }
+
+            _liveStatusText.value = "Thinking…"
             val outcome = withContext(Dispatchers.IO) {
-                actionEngine.handleUserInput(
-                    input = clean,
-                    context = conversationContext,
+                agent.handleUserMessage(
+                    userText = clean,
                     onStatusUpdate = { status -> _liveStatusText.value = status }
                 )
             }
@@ -174,8 +419,7 @@ class AegisViewModel(application: Application) : AndroidViewModel(application) {
         activeExecutionJob = viewModelScope.launch {
             _liveStatusText.value = "Executing…"
             val outcome = withContext(Dispatchers.IO) {
-                actionEngine.executeConfirmedAction(
-                    context = conversationContext,
+                agent.confirmPending(
                     onStatusUpdate = { status -> _liveStatusText.value = status }
                 )
             }
@@ -185,18 +429,20 @@ class AegisViewModel(application: Application) : AndroidViewModel(application) {
 
     fun cancelPendingAction() {
         stopVoice()
-        val outcome = actionEngine.cancelPending(conversationContext)
-        conversationContext = outcome.updatedContext
-        _liveStatusText.value = null
-        appendTurn(
-            ChatTurn(
-                id = turnIdGenerator.getAndIncrement(),
-                isUser = false,
-                text = outcome.message,
-                status = outcome.status,
-                statusLabel = outcome.statusLabel
+        activeExecutionJob?.cancel()
+        viewModelScope.launch {
+            val outcome = withContext(Dispatchers.IO) { agent.cancelPending() }
+            _liveStatusText.value = null
+            appendTurn(
+                ChatTurn(
+                    id = turnIdGenerator.getAndIncrement(),
+                    isUser = false,
+                    text = outcome.message,
+                    status = outcome.status,
+                    statusLabel = outcome.statusLabel
+                )
             )
-        )
+        }
     }
 
     fun selectContact(contact: ContactMatch) {
@@ -213,9 +459,8 @@ class AegisViewModel(application: Application) : AndroidViewModel(application) {
         activeExecutionJob = viewModelScope.launch {
             _liveStatusText.value = "Preparing…"
             val outcome = withContext(Dispatchers.IO) {
-                actionEngine.resolveSelectedContact(
+                agent.selectContact(
                     contact = contact,
-                    context = conversationContext,
                     onStatusUpdate = { status -> _liveStatusText.value = status }
                 )
             }
@@ -223,17 +468,16 @@ class AegisViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun executeAlternativeAction(action: AssistantAction) {
+    fun executeAlternativeTool(toolName: String, arguments: Map<String, Any?>) {
         stopVoice()
         refreshPermissions()
         activeExecutionJob?.cancel()
         activeExecutionJob = viewModelScope.launch {
             _liveStatusText.value = "Executing…"
             val outcome = withContext(Dispatchers.IO) {
-                actionEngine.executeDirectAction(
-                    action = action,
-                    context = conversationContext,
-                    confirmed = false,
+                agent.executeRecoveryTool(
+                    toolName = toolName,
+                    arguments = arguments,
                     onStatusUpdate = { status -> _liveStatusText.value = status }
                 )
             }
@@ -287,6 +531,8 @@ class AegisViewModel(application: Application) : AndroidViewModel(application) {
                     "Notifications are off, so local reminder alerts won't pop up until enabled."
                 PermissionRequestKey.NOTIFICATION_LISTENER ->
                     "Notification Reader is off. Enable it in Settings to read incoming notifications."
+                PermissionRequestKey.ACCESSIBILITY ->
+                    "Screen Assistant is off. Enable it in Settings if you want help with screen content."
             }
             postSnackbar(message)
         }
@@ -340,10 +586,13 @@ class AegisViewModel(application: Application) : AndroidViewModel(application) {
     fun startNewConversation() {
         activeExecutionJob?.cancel()
         stopVoice()
-        conversationContext = ConversationContext()
+        agent.resetSession()
         pendingRetryCommand = null
         _liveStatusText.value = null
         _turns.value = emptyList()
+        viewModelScope.launch(Dispatchers.IO) {
+            memoryStore.clearConversationOnly()
+        }
     }
 
     fun completeOnboarding() {
@@ -369,13 +618,14 @@ class AegisViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearHistory() {
         viewModelScope.launch {
-            repository.clearAllLocalData(
-                includeNotes = false,
-                includeHistory = true,
-                includeReminders = false
-            )
-            startNewConversation()
-            postSnackbar("Conversation history cleared.")
+            withContext(Dispatchers.IO) {
+                memoryStore.clearAll()
+            }
+            agent.resetSession()
+            pendingRetryCommand = null
+            _liveStatusText.value = null
+            _turns.value = emptyList()
+            postSnackbar("Conversation memory and history cleared.")
         }
     }
 
@@ -390,9 +640,8 @@ class AegisViewModel(application: Application) : AndroidViewModel(application) {
     private fun applyOutcome(
         input: String,
         source: CommandSource,
-        outcome: ActionOutcome
+        outcome: AgentOutcome
     ) {
-        conversationContext = outcome.updatedContext
         _liveStatusText.value = null
 
         appendTurn(
@@ -417,7 +666,6 @@ class AegisViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
-        // Silently log to local Room history if enabled
         if (settings.value.saveConversationHistory) {
             viewModelScope.launch(Dispatchers.IO) {
                 val mappedOutcome = when (outcome.status) {
@@ -448,6 +696,9 @@ class AegisViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         super.onCleared()
         activeExecutionJob?.cancel()
+        activeDownloadJob?.cancel()
         voiceEngine.release()
+        agent.resetSession()
+        llmRuntime.close()
     }
 }

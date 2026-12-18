@@ -29,7 +29,9 @@ data class AegisSettings(
     val autoSpeakResponses: Boolean = true,
     val preferredNavigationPackage: String = "com.google.android.apps.maps",
     val drivingVolumePercent: Int = 75,
-    val hasCompletedOnboarding: Boolean = false
+    val hasCompletedOnboarding: Boolean = false,
+    val selectedModelId: String = "",
+    val activeSessionId: String = "default"
 ) {
     fun isTempDownloadActive(nowMs: Long = System.currentTimeMillis()): Boolean =
         tempDownloadExpiresAtMs > nowMs
@@ -49,6 +51,8 @@ class AegisPreferences(private val context: Context) {
         val NAV_PACKAGE = stringPreferencesKey("preferred_nav_package")
         val DRIVING_VOLUME = intPreferencesKey("driving_volume_percent")
         val ONBOARDING_DONE = booleanPreferencesKey("onboarding_completed")
+        val SELECTED_MODEL_ID = stringPreferencesKey("selected_model_id")
+        val ACTIVE_SESSION_ID = stringPreferencesKey("active_session_id")
     }
 
     val settingsFlow: Flow<AegisSettings> = context.aegisDataStore.data.map { prefs ->
@@ -64,7 +68,9 @@ class AegisPreferences(private val context: Context) {
             autoSpeakResponses = prefs[Keys.AUTO_SPEAK] ?: true,
             preferredNavigationPackage = prefs[Keys.NAV_PACKAGE] ?: "com.google.android.apps.maps",
             drivingVolumePercent = prefs[Keys.DRIVING_VOLUME] ?: 75,
-            hasCompletedOnboarding = prefs[Keys.ONBOARDING_DONE] ?: false
+            hasCompletedOnboarding = prefs[Keys.ONBOARDING_DONE] ?: false,
+            selectedModelId = prefs[Keys.SELECTED_MODEL_ID] ?: "",
+            activeSessionId = prefs[Keys.ACTIVE_SESSION_ID] ?: "default"
         )
     }
 
@@ -110,6 +116,14 @@ class AegisPreferences(private val context: Context) {
 
     suspend fun setPreferredNavigationPackage(pkg: String) {
         context.aegisDataStore.edit { it[Keys.NAV_PACKAGE] = pkg }
+    }
+
+    suspend fun setSelectedModelId(modelId: String) {
+        context.aegisDataStore.edit { it[Keys.SELECTED_MODEL_ID] = modelId }
+    }
+
+    suspend fun setActiveSessionId(sessionId: String) {
+        context.aegisDataStore.edit { it[Keys.ACTIVE_SESSION_ID] = sessionId }
     }
 
     suspend fun resetAllPreferences() {

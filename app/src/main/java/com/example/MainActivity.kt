@@ -30,4 +30,9 @@ class MainActivity : FragmentActivity() {
             }
         }
     }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        viewModel.onMemoryPressure(level)
+    }
 }

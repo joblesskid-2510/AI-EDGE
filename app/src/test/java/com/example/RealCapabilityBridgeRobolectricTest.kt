@@ -134,4 +134,22 @@ class RealCapabilityBridgeRobolectricTest {
         assertTrue(FuzzyMatcher.editDistance("wattsapp", "whatsapp") <= 2)
         assertTrue(FuzzyMatcher.editDistance("alaram", "alarm") <= 1)
     }
+
+    @Test
+    fun `openEmailCompose and shareText dispatch standard Android intents`() {
+        val (app, bridge) = createBridge()
+
+        val emailRes = bridge.openEmailCompose("test@example.com", "Hello", "Body text")
+        assertTrue(emailRes.invoked)
+        val emailIntent = shadowOf(app).nextStartedActivity
+        assertNotNull(emailIntent)
+        assertEquals(Intent.ACTION_SENDTO, emailIntent!!.action)
+        assertTrue(emailIntent.dataString!!.startsWith("mailto:"))
+
+        val shareRes = bridge.shareText("Summary text", "Subject")
+        assertTrue(shareRes.invoked)
+        val shareIntent = shadowOf(app).nextStartedActivity
+        assertNotNull(shareIntent)
+        assertEquals(Intent.ACTION_CHOOSER, shareIntent!!.action)
+    }
 }

@@ -138,4 +138,27 @@ interface AegisDao {
 
     @Query("DELETE FROM local_models WHERE id = :id")
     suspend fun deleteLocalModel(id: String)
+
+    // Conversation Memory Messages
+    @Query("SELECT * FROM (SELECT * FROM conversation_messages WHERE sessionId = :sessionId ORDER BY id DESC LIMIT :limit) ORDER BY id ASC")
+    suspend fun getRecentConversationMessages(sessionId: String, limit: Int): List<ConversationMessageEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertConversationMessage(message: ConversationMessageEntity): Long
+
+    @Query("DELETE FROM conversation_messages WHERE sessionId = :sessionId")
+    suspend fun deleteConversationMessagesForSession(sessionId: String)
+
+    @Query("DELETE FROM conversation_messages")
+    suspend fun clearConversationMessages()
+
+    // Memory Facts
+    @Query("SELECT * FROM memory_facts ORDER BY updatedAtMs DESC")
+    suspend fun getAllMemoryFacts(): List<MemoryFactEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMemoryFact(fact: MemoryFactEntity)
+
+    @Query("DELETE FROM memory_facts")
+    suspend fun clearMemoryFacts()
 }

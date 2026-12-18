@@ -49,6 +49,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -72,11 +73,14 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.ai.LocalModelSpec
+import com.example.ai.ModelCatalog
 import com.example.engine.ContactMatch
 import com.example.engine.ExecutionStatus
 import com.example.engine.PendingClarification
 import com.example.engine.PendingConfirmation
 import com.example.engine.RecoveryOption
+import com.example.system.ModelDownloadState
 import com.example.ui.theme.LocalAegisColors
 import java.util.Calendar
 
@@ -107,6 +111,13 @@ fun MinimalAssistantScreen(
     isSpeaking: Boolean,
     partialTranscript: String,
     micAmplitude: Float,
+    activeModelSpec: LocalModelSpec,
+    isActiveModelInstalled: Boolean,
+    isModelReady: Boolean,
+    isModelLoading: Boolean,
+    downloadState: ModelDownloadState,
+    onDownloadModel: () -> Unit,
+    onCancelDownload: () -> Unit,
     onSubmitText: (String) -> Unit,
     onMicToggle: () -> Unit,
     onStopVoice: () -> Unit,
@@ -219,7 +230,83 @@ fun MinimalAssistantScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
-                        Spacer(modifier = Modifier.height(32.dp))
+                        Spacer(modifier = Modifier.height(24.dp))
+
+                        val isDownloading = downloadState is ModelDownloadState.Downloading &&
+                            downloadState.modelId == activeModelSpec.id
+                        val isVerifying = downloadState is ModelDownloadState.Verifying &&
+                            downloadState.modelId == activeModelSpec.id
+
+                        if (!isActiveModelInstalled && !isModelReady && !isModelLoading) {
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, aegisColors.cardBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = "Set up your offline assistant (${ModelCatalog.formatSize(activeModelSpec.sizeBytes)})",
+                                        style = MaterialTheme.typography.titleMedium
+                                    )
+                                    Text(
+                                        text = "Downloads once to your phone so your requests stay private and work without internet.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    when {
+                                        isDownloading -> {
+                                            val dl = downloadState as ModelDownloadState.Downloading
+                                            val progress = if (dl.totalBytes > 0L) {
+                                                (dl.bytesDownloaded.toFloat() / dl.totalBytes.toFloat()).coerceIn(0f, 1f)
+                                            } else 0f
+                                            LinearProgressIndicator(
+                                                progress = { progress },
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "${ModelCatalog.formatSize(dl.bytesDownloaded)} / ${ModelCatalog.formatSize(dl.totalBytes)}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                TextButton(onClick = onCancelDownload) {
+                                                    Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                }
+                                            }
+                                        }
+                                        isVerifying -> {
+                                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                            Text(
+                                                text = "Preparing offline assistant…",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        else -> {
+                                            Button(
+                                                onClick = onDownloadModel,
+                                                shape = RoundedCornerShape(12.dp),
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = MaterialTheme.colorScheme.primary,
+                                                    contentColor = Color.White
+                                                )
+                                            ) {
+                                                Text("Download")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(20.dp))
+                        }
 
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),

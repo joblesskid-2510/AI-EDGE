@@ -5,9 +5,11 @@ import com.example.data.db.AegisDao
 import com.example.data.db.AppConnectionCategory
 import com.example.data.db.AppPolicyEntity
 import com.example.data.db.CommandHistoryEntity
+import com.example.data.db.ConversationMessageEntity
 import com.example.data.db.LocalModelCategory
 import com.example.data.db.LocalModelEntity
 import com.example.data.db.LocalModelStatus
+import com.example.data.db.MemoryFactEntity
 import com.example.data.db.PrivateNoteEntity
 import com.example.data.db.ReminderEntity
 import com.example.data.db.RoutineEntity
@@ -236,10 +238,30 @@ class AegisRepository(
     suspend fun getAllLocalModels(): List<LocalModelEntity> = dao.getAllLocalModels()
 
     suspend fun clearAllLocalData(includeNotes: Boolean, includeHistory: Boolean, includeReminders: Boolean) {
-        if (includeHistory) dao.clearHistory()
+        if (includeHistory) {
+            dao.clearHistory()
+            dao.clearConversationMessages()
+            dao.clearMemoryFacts()
+        }
         if (includeNotes) dao.clearNotes()
         if (includeReminders) dao.clearReminders()
     }
+
+    // Conversational memory helpers
+    suspend fun getRecentConversationMessages(sessionId: String, limit: Int): List<ConversationMessageEntity> =
+        dao.getRecentConversationMessages(sessionId, limit)
+
+    suspend fun insertConversationMessage(message: ConversationMessageEntity): Long =
+        dao.insertConversationMessage(message)
+
+    suspend fun deleteConversationMessagesForSession(sessionId: String) =
+        dao.deleteConversationMessagesForSession(sessionId)
+
+    suspend fun getAllMemoryFacts(): List<MemoryFactEntity> = dao.getAllMemoryFacts()
+
+    suspend fun upsertMemoryFact(fact: MemoryFactEntity) = dao.upsertMemoryFact(fact)
+
+    suspend fun clearMemoryFacts() = dao.clearMemoryFacts()
 
     // Preference delegates
     suspend fun setOnboardingCompleted(completed: Boolean) = preferences.setOnboardingCompleted(completed)
@@ -260,6 +282,8 @@ class AegisRepository(
     suspend fun setSelectedTtsVoiceName(voice: String) = preferences.setSelectedTtsVoiceName(voice)
     suspend fun setAutoSpeakResponses(enabled: Boolean) = preferences.setAutoSpeakResponses(enabled)
     suspend fun setPreferredNavigationPackage(pkg: String) = preferences.setPreferredNavigationPackage(pkg)
+    suspend fun setSelectedModelId(modelId: String) = preferences.setSelectedModelId(modelId)
+    suspend fun setActiveSessionId(sessionId: String) = preferences.setActiveSessionId(sessionId)
 
     companion object {
         private fun defaultRoutines(): List<RoutineEntity> = listOf(
@@ -317,21 +341,11 @@ class AegisRepository(
 
         private fun defaultLocalModels(): List<LocalModelEntity> = listOf(
             LocalModelEntity(
-                id = "aegis_core_nlu_v2",
-                displayName = "Aegis Core Local NLU",
-                category = LocalModelCategory.NLU.name,
-                sizeLabel = "Built-in (2.1 MB)",
-                description = "Ultra-fast deterministic & semantic intent planner with multi-step clause decomposition, fuzzy app resolution, and time parsing. Runs 100% offline.",
-                status = LocalModelStatus.READY.name,
-                isActive = true,
-                version = "2.4"
-            ),
-            LocalModelEntity(
                 id = "android_offline_stt",
                 displayName = "On-Device Speech Recognizer",
                 category = LocalModelCategory.SPEECH_STT.name,
                 sizeLabel = "System Local",
-                description = "Uses Android's offline speech recognition engine (EXTRA_PREFER_OFFLINE) directly on device without transmitting voice audio.",
+                description = "Uses Android's offline speech recognition directly on device without transmitting voice audio.",
                 status = LocalModelStatus.READY.name,
                 isActive = true,
                 version = "System"
@@ -341,30 +355,10 @@ class AegisRepository(
                 displayName = "Local Neural Voice Synthesizer",
                 category = LocalModelCategory.SPEECH_TTS.name,
                 sizeLabel = "System Local",
-                description = "Offline Android Text-to-Speech engine prioritizing local non-network voices with customizable speed and pitch.",
+                description = "Offline Android Text-to-Speech engine prioritizing local non-network voices.",
                 status = LocalModelStatus.READY.name,
                 isActive = true,
                 version = "System"
-            ),
-            LocalModelEntity(
-                id = "aegis_lexicon_extended",
-                displayName = "Extended Offline Command Lexicon",
-                category = LocalModelCategory.NLU.name,
-                sizeLabel = "1.4 MB (Optional)",
-                description = "Adds expanded synonym and multi-step phrasing rules stored in app-private storage. Requires Temporary Download Mode or local import.",
-                status = LocalModelStatus.AVAILABLE.name,
-                isActive = false,
-                version = "1.2"
-            ),
-            LocalModelEntity(
-                id = "local_llm_gguf_slot",
-                displayName = "Custom Local LLM (.task / .gguf)",
-                category = LocalModelCategory.LLM.name,
-                sizeLabel = "User-Provided",
-                description = "Import a quantized on-device model file from your device storage via Android's zero-permission file picker for offline reasoning metadata.",
-                status = LocalModelStatus.AVAILABLE.name,
-                isActive = false,
-                version = "Local"
             )
         )
     }

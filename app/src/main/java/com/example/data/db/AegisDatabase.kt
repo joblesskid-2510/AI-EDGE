@@ -13,9 +13,11 @@ import androidx.room.RoomDatabase
         ShortcutEntity::class,
         PrivateNoteEntity::class,
         ReminderEntity::class,
-        LocalModelEntity::class
+        LocalModelEntity::class,
+        ConversationMessageEntity::class,
+        MemoryFactEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AegisDatabase : RoomDatabase() {

@@ -19,7 +19,7 @@
 
     <!-- Onboarding -->
     <string name="onboarding_title">Welcome to AegisVoice</string>
-    <string name="onboarding_subtitle">Speak or type naturally to navigate, message contacts, set alarms, and control your phone.</string>
+    <string name="onboarding_subtitle">Your private, offline AI assistant. Speak or type naturally to accomplish tasks across your phone.</string>
     <string name="onboarding_continue">Get Started</string>
     <string name="onboarding_skip">Skip for now</string>
 </resources>

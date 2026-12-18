@@ -163,3 +163,21 @@ data class LocalModelEntity(
     val isActive: Boolean = false,
     val version: String = "1.0"
 )
+
+@Entity(tableName = "conversation_messages")
+data class ConversationMessageEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val sessionId: String,
+    val role: String,
+    val content: String,
+    val status: String? = null,
+    val statusLabel: String? = null,
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "memory_facts")
+data class MemoryFactEntity(
+    @PrimaryKey val key: String,
+    val value: String,
+    val updatedAtMs: Long = System.currentTimeMillis()
+)

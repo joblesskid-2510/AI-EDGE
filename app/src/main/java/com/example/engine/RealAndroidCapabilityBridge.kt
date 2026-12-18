@@ -5,11 +5,13 @@ import android.annotation.SuppressLint
 import android.app.SearchManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import android.provider.AlarmClock
 import android.provider.CalendarContract
@@ -17,10 +19,12 @@ import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.provider.Settings
 import androidx.core.content.ContextCompat
+import com.example.system.AegisAccessibilityService
 import com.example.system.AegisPolicyCache
 import com.example.system.DeviceController
 import com.example.system.InstalledAppInfo
 import com.example.system.LiveNotificationItem
+import com.example.system.ScreenSnapshot
 import java.net.URLEncoder
 import java.util.Locale
 
@@ -99,6 +103,34 @@ class RealAndroidCapabilityBridge(
         }
     }
 
+    override fun listInstalledApps(filter: String?): List<InstalledAppInfo> {
+        val apps = deviceController.discoverLaunchableApps()
+        val f = filter?.trim()?.lowercase(Locale.US).orEmpty()
+        return if (f.isBlank()) {
+            apps
+        } else {
+            apps.filter {
+                it.label.lowercase(Locale.US).contains(f) ||
+                    it.packageName.lowercase(Locale.US).contains(f)
+            }
+        }
+    }
+
+    override fun getBatteryStatus(): BatterySnapshot {
+        val intent = runCatching {
+            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull()
+        val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+        val pct = if (level >= 0 && scale > 0) ((level * 100f) / scale).toInt().coerceIn(0, 100) else 100
+        val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL
+        return BatterySnapshot(levelPercent = pct, isCharging = charging)
+    }
+
+    override fun getCurrentVolumePercent(): Int = deviceController.readMediaVolumePercent()
+
     override fun lookupContacts(query: String): List<ContactMatch> {
         if (!getPermissions().hasContacts) return emptyList()
         val rawQuery = query.trim().lowercase(Locale.US)
@@ -174,12 +206,29 @@ class RealAndroidCapabilityBridge(
         return DeviceLocation(latitude = best.latitude, longitude = best.longitude)
     }
 
-    override fun openMapsNavigation(destination: String, origin: DeviceLocation?): BridgeActionResult {
+    override fun openMapsNavigation(
+        destination: String,
+        origin: DeviceLocation?,
+        mode: String?
+    ): BridgeActionResult {
         val encoded = URLEncoder.encode(destination, "UTF-8")
         val mapsInstalled = isPackageInstalled(PKG_GOOGLE_MAPS)
+        val navModeParam = when (mode?.lowercase(Locale.US)) {
+            "walking", "walk" -> "&mode=w"
+            "bicycling", "bike", "cycling" -> "&mode=b"
+            "driving", "drive", "car" -> "&mode=d"
+            else -> ""
+        }
+        val webModeParam = when (mode?.lowercase(Locale.US)) {
+            "walking", "walk" -> "&travelmode=walking"
+            "bicycling", "bike", "cycling" -> "&travelmode=bicycling"
+            "transit", "public_transit", "bus", "train" -> "&travelmode=transit"
+            "driving", "drive", "car" -> "&travelmode=driving"
+            else -> ""
+        }
 
-        if (mapsInstalled) {
-            val navIntent = Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=$encoded")).apply {
+        if (mapsInstalled && mode?.lowercase(Locale.US) !in setOf("transit", "public_transit", "bus", "train")) {
+            val navIntent = Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=$encoded$navModeParam")).apply {
                 setPackage(PKG_GOOGLE_MAPS)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
@@ -189,6 +238,22 @@ class RealAndroidCapabilityBridge(
                     verifiedCompleted = true,
                     openedForUser = true,
                     message = "Opening Google Maps navigation to $destination."
+                )
+            }
+        }
+
+        if (webModeParam.isNotBlank()) {
+            val dirUrl = "https://www.google.com/maps/dir/?api=1&destination=$encoded$webModeParam"
+            val mapsDirIntent = Intent(Intent.ACTION_VIEW, Uri.parse(dirUrl)).apply {
+                if (mapsInstalled) setPackage(PKG_GOOGLE_MAPS)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (tryStartActivity(mapsDirIntent)) {
+                return BridgeActionResult(
+                    invoked = true,
+                    verifiedCompleted = true,
+                    openedForUser = true,
+                    message = "Opened Maps directions to $destination ($mode)."
                 )
             }
         }
@@ -207,7 +272,7 @@ class RealAndroidCapabilityBridge(
 
         val webIntent = Intent(
             Intent.ACTION_VIEW,
-            Uri.parse("https://www.google.com/maps/dir/?api=1&destination=$encoded")
+            Uri.parse("https://www.google.com/maps/dir/?api=1&destination=$encoded$webModeParam")
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (tryStartActivity(webIntent)) {
             return BridgeActionResult(
@@ -358,6 +423,60 @@ class RealAndroidCapabilityBridge(
                 openedForUser = false,
                 message = "No SMS messaging app is available on this device.",
                 errorReason = "SMS_UNAVAILABLE"
+            )
+        }
+    }
+
+    override fun openEmailCompose(to: String, subject: String, body: String): BridgeActionResult {
+        val mailUri = Uri.parse(
+            "mailto:${Uri.encode(to)}?subject=${Uri.encode(subject)}&body=${Uri.encode(body)}"
+        )
+        val intent = Intent(Intent.ACTION_SENDTO, mailUri).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return if (tryStartActivity(intent)) {
+            BridgeActionResult(
+                invoked = true,
+                verifiedCompleted = false,
+                openedForUser = true,
+                message = "Opened your email app with a draft to $to."
+            )
+        } else {
+            BridgeActionResult(
+                invoked = false,
+                verifiedCompleted = false,
+                openedForUser = false,
+                message = "No email app is available on this device.",
+                errorReason = "EMAIL_UNAVAILABLE"
+            )
+        }
+    }
+
+    override fun shareText(text: String, subject: String?): BridgeActionResult {
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+            if (!subject.isNullOrBlank()) {
+                putExtra(Intent.EXTRA_SUBJECT, subject)
+            }
+        }
+        val chooser = Intent.createChooser(sendIntent, "Share via").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return if (tryStartActivity(chooser)) {
+            BridgeActionResult(
+                invoked = true,
+                verifiedCompleted = false,
+                openedForUser = true,
+                message = "Opened the Android share sheet."
+            )
+        } else {
+            BridgeActionResult(
+                invoked = false,
+                verifiedCompleted = false,
+                openedForUser = false,
+                message = "Could not open share options on this device.",
+                errorReason = "SHARE_UNAVAILABLE"
             )
         }
     }
@@ -593,6 +712,16 @@ class RealAndroidCapabilityBridge(
                 "Opened Sound settings."
             DeviceSettingTarget.LOCATION -> Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS) to
                 "Opened Location settings."
+            DeviceSettingTarget.BATTERY -> Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS) to
+                "Opened Battery settings."
+            DeviceSettingTarget.APPS -> Intent(Settings.ACTION_APPLICATION_SETTINGS) to
+                "Opened Apps settings."
+            DeviceSettingTarget.NOTIFICATIONS -> Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS) to
+                "Opened Notification Access settings."
+            DeviceSettingTarget.ACCESSIBILITY -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS) to
+                "Opened Accessibility settings."
+            DeviceSettingTarget.AIRPLANE -> Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS) to
+                "Android does not allow apps to toggle Airplane mode directly. I've opened Airplane mode settings for you."
             DeviceSettingTarget.GENERAL -> Intent(Settings.ACTION_SETTINGS) to
                 "Opened Android Settings."
         }
@@ -712,6 +841,9 @@ class RealAndroidCapabilityBridge(
     }
 
     override fun getLiveNotifications(): List<LiveNotificationItem> = AegisPolicyCache.liveNotifications.value
+
+    override fun captureScreenSnapshot(): ScreenSnapshot? =
+        AegisAccessibilityService.captureCurrentScreen()
 
     private fun tryStartActivity(intent: Intent): Boolean {
         return try {
