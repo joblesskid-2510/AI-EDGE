@@ -1,0 +1,6 @@
+{
+  "name": "AegisVoice",
+  "description": "Private, offline intelligent Android voice assistant with real system automation, per-app permission controls, custom routines, and local encrypted security vault.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

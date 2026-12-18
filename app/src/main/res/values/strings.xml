@@ -1,0 +1,25 @@
+<resources>
+    <string name="app_name">AegisVoice</string>
+    <string name="app_tagline">Your intelligent Android assistant</string>
+
+    <!-- System Services -->
+    <string name="accessibility_service_label">AegisVoice Screen Assistant</string>
+    <string name="accessibility_service_description">Allows AegisVoice to assist with permitted apps on your screen while excluding protected banking, payment, and password applications.</string>
+    <string name="notification_listener_label">AegisVoice Notification Reader</string>
+
+    <!-- Main UI -->
+    <string name="input_placeholder">Ask me to do something…</string>
+    <string name="welcome_subtitle">How can I help you today?</string>
+    <string name="settings_cd">Settings and permissions</string>
+    <string name="new_chat_cd">Start fresh conversation</string>
+    <string name="mic_start_cd">Start voice command</string>
+    <string name="mic_stop_cd">Stop listening</string>
+    <string name="send_command_cd">Send command</string>
+    <string name="back_cd">Go back</string>
+
+    <!-- Onboarding -->
+    <string name="onboarding_title">Welcome to AegisVoice</string>
+    <string name="onboarding_subtitle">Speak or type naturally to navigate, message contacts, set alarms, and control your phone.</string>
+    <string name="onboarding_continue">Get Started</string>
+    <string name="onboarding_skip">Skip for now</string>
+</resources>
